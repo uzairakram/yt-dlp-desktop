@@ -4,9 +4,9 @@
   "version": "0.1.0",
   "identifier": "app.fetchly.desktop",
   "build": {
-    "beforeDevCommand": "npm run dev",
+    "beforeDevCommand": "node scripts/fetch-ytdlp.mjs --allow-missing && npm run dev",
     "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm run build",
+    "beforeBuildCommand": "node scripts/fetch-ytdlp.mjs && npm run build",
     "frontendDist": "../dist"
   },
   "app": {
@@ -40,6 +40,8 @@
     "shortDescription": "A graphical front end for yt-dlp",
     "longDescription": "Fetchly makes the full power of yt-dlp available through a fast native desktop interface.",
     "copyright": "Copyright 2026 Fetchly contributors",
-    "resources": []
+    "resources": {
+      "resources/bin": "bin"
+    }
   }
 }

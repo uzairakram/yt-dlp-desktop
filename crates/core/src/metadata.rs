@@ -282,7 +282,7 @@ pub async fn fetch_metadata(
     extra_args: &[String],
 ) -> Result<MediaMetadata> {
     crate::progress::validate_url(url)?;
-    let mut command = tokio::process::Command::new(ytdlp);
+    let mut command = crate::process::tool_command(ytdlp);
     command
         .arg("-J")
         .arg("--flat-playlist")

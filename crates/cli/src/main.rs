@@ -149,7 +149,10 @@ async fn main() -> Result<()> {
 
 async fn doctor(json: bool) -> Result<()> {
     let core = Core::bootstrap()?;
-    let manager = DependencyManager::new(None);
+    let manager = DependencyManager::new(DependencyManager::discover_resource_dir());
+    if let Err(err) = manager.seed_bundled_ytdlp() {
+        eprintln!("warning: could not unpack the bundled yt-dlp: {err}");
+    }
     let report = manager.report(&core.settings_snapshot()).await;
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -181,7 +184,8 @@ fn print_tool(tool: &fetchly_deps::ToolReport) {
 }
 
 async fn prepare(core: &Core) -> Result<DependencyManager> {
-    let manager = DependencyManager::new(None);
+    let manager = DependencyManager::new(DependencyManager::discover_resource_dir());
+    manager.seed_bundled_ytdlp()?;
     let settings = core.settings_snapshot();
     let resolved = manager.resolve(&settings);
     let ytdlp = resolved
@@ -525,7 +529,7 @@ async fn coverage(
 ) -> Result<()> {
     let core = Core::bootstrap()?;
     prepare(&core).await?;
-    let help_output = tokio::process::Command::new(core.ytdlp_path())
+    let help_output = fetchly_core::process::tool_command(core.ytdlp_path())
         .arg("--help")
         .output()
         .await?;

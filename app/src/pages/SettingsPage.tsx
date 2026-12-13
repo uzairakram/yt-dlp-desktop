@@ -299,14 +299,14 @@ export function SettingsPage({
         <div className="settings-main">
           <Section
             title="Engine"
-            subtitle="Fetchly can manage its own yt-dlp build or use one already on your system."
+            subtitle="Fetchly ships with its own yt-dlp build and keeps a writable, updatable copy."
           >
             <div className="segmented">
               <button
                 className={draft.engineMode === "bundled" ? "active" : ""}
                 onClick={() => update({ engineMode: "bundled" })}
               >
-                Managed yt-dlp
+                Built-in yt-dlp
               </button>
               <button
                 className={draft.engineMode === "system" ? "active" : ""}
@@ -319,7 +319,7 @@ export function SettingsPage({
             <div className="form-grid">
               <Field
                 label="yt-dlp path"
-                hint="Leave empty to use the managed build (or PATH in system mode)."
+                hint="Leave empty to use the built-in build (or PATH in system mode)."
                 className="span-2"
               >
                 <div className="input-row">

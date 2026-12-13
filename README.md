@@ -28,6 +28,7 @@ Implemented today:
 - SQLite task and history persistence, queue concurrency, pause/resume/cancel/retry/reorder, per-task logs
 - built-in and user presets, including JSON import/export
 - command preview with secret redaction and generated `0600` config files for long commands/credentials
+- a built-in yt-dlp: the build downloads the official binary (checksum-verified), bundles it compressed, and extracts it into the writable managed folder on first launch, so no system installation is required
 - dependency doctor, managed yt-dlp update/rollback, JavaScript-runtime detection, and a launch-time update check that notifies when a newer build is available
 - OS-keychain credential storage attached to downloads by account key at run time; secrets are stripped from the task database and logs
 - plugin directory management in Settings, merged into every generated command
@@ -75,7 +76,25 @@ cargo check --workspace
 cargo test --workspace
 ```
 
-The first launch looks for yt-dlp on `PATH` and in the per-user managed binary folder. Open **Settings → Engine** to point Fetchly at a custom binary, update the managed build, or check ffmpeg.
+The first `tauri dev` or `tauri build` downloads the official standalone
+yt-dlp binary for the current platform, verifies its SHA-256 checksum against
+the release's `SHA2-256SUMS`, and stores it compressed at
+`app/src-tauri/resources/bin/yt-dlp.gz`. Tauri bundles it with the app, and the
+first launch extracts it to the per-user managed binary folder. Set
+`FETCHLY_YTDLP_CHANNEL=nightly` (or `master`) to bundle a different channel, or
+run `npm --prefix app run prepare-ytdlp -- --force` to refresh the archive.
+
+When the packaged app is opened from Finder, Spotlight or the Dock, macOS only
+provides a minimal `PATH`. Fetchly adds Homebrew (`/opt/homebrew/bin`,
+`/usr/local/bin`), MacPorts, `~/.local/bin`, Cargo and Deno locations to the
+environment it uses for tool discovery and child processes, so ffmpeg and the
+JavaScript runtime are found even when they are not in the GUI `PATH`.
+
+To stay offline during development, use a system installation: Fetchly falls
+back to `PATH` when no bundled or managed binary is available, and
+**Settings → Engine** accepts a custom path and switches to system mode. The
+built-in engine remains the default. ffmpeg is not bundled; install it
+separately for merging and audio conversion.
 
 ### Headless CLI
 
@@ -93,7 +112,8 @@ cargo run -p fetchly-cli -- coverage --html --output coverage.html
 
 ## Packaging and signing
 
-`npm --prefix app run tauri build` produces unsigned bundles. The GitHub
+`npm --prefix app run tauri build` produces unsigned bundles (the first build
+downloads and verifies the yt-dlp archive). The GitHub
 workflow in `.github/workflows/release.yml` builds macOS, Windows and Linux
 artifacts on version tags and signs/notarizes them when the certificate secrets
 described in [`docs/SIGNING.md`](docs/SIGNING.md) are present.

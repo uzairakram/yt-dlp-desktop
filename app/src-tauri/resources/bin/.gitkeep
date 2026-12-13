@@ -1,0 +1,2 @@
+# Keeps resources/bin present so tauri-build can resolve the resource mapping.
+# The yt-dlp binary is downloaded here by app/scripts/fetch-ytdlp.mjs and is not committed.

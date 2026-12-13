@@ -6,3 +6,5 @@ app/src-tauri/target
 .DS_Store
 *.log
 .env
+app/src-tauri/resources/bin/*
+!app/src-tauri/resources/bin/.gitkeep

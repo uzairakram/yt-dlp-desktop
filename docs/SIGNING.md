@@ -36,6 +36,11 @@ stored in the repository.
    `.dmg` and `.app.tar.gz` artifacts. Tauri signs the app, submits it to Apple's
    notary service and staples the result.
 
+The bundled yt-dlp is shipped as a compressed `resources/bin/yt-dlp.gz` data
+file and unpacked into the per-user data directory on first launch. It is not
+an executable inside the code-signed bundle, so notarization does not require a
+separate signature for it. Keep it compressed when changing the packaging.
+
 To verify a local build:
 
 ```bash

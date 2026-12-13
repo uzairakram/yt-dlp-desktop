@@ -1,9 +1,71 @@
 //! OS-standard locations. All application state lives in per-user directories
 //! (NFR-28).
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 const APP_DIR: &str = "Fetchly";
+
+/// Well-known locations for command-line tools that a desktop launcher does
+/// not add to `PATH` (notably macOS Finder, which only exports the system
+/// directories).
+fn tool_search_dirs() -> Vec<PathBuf> {
+    let mut directories = Vec::new();
+
+    #[cfg(target_os = "macos")]
+    {
+        directories.extend([
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/opt/homebrew/sbin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/local/sbin"),
+            PathBuf::from("/opt/local/bin"),
+            PathBuf::from("/opt/local/sbin"),
+        ]);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        directories.extend([
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/usr/local/sbin"),
+            PathBuf::from("/usr/sbin"),
+            PathBuf::from("/sbin"),
+            PathBuf::from("/snap/bin"),
+            PathBuf::from("/var/lib/flatpak/exports/bin"),
+            PathBuf::from("/home/linuxbrew/.linuxbrew/bin"),
+        ]);
+    }
+
+    if let Some(home) = dirs::home_dir() {
+        directories.push(home.join(".local").join("bin"));
+        directories.push(home.join(".cargo").join("bin"));
+        directories.push(home.join(".deno").join("bin"));
+    }
+
+    #[cfg(windows)]
+    if let Some(local) = dirs::data_local_dir() {
+        directories.push(local.join("Programs"));
+    }
+
+    directories
+}
+
+/// `PATH` extended with [`tool_search_dirs`], without mutating the process
+/// environment. Both tool discovery and child processes use it.
+pub fn augmented_path() -> Option<OsString> {
+    let mut entries: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default();
+    for directory in tool_search_dirs() {
+        if directory.is_dir() && !entries.contains(&directory) {
+            entries.push(directory);
+        }
+    }
+    std::env::join_paths(entries).ok()
+}
 
 pub fn data_dir() -> PathBuf {
     dirs::data_dir()

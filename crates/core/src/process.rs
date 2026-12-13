@@ -15,6 +15,17 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{AppError, Result};
 use crate::progress::{OutputParser, ParsedLine};
 
+/// Build a child command whose `PATH` includes the usual tool locations that
+/// desktop launchers omit (for example Homebrew on macOS). This lets yt-dlp
+/// find Deno, Node and ffmpeg from a Finder-launched app.
+pub fn tool_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    if let Some(path) = crate::paths::augmented_path() {
+        command.env("PATH", path);
+    }
+    command
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StreamKind {
@@ -130,7 +141,7 @@ pub async fn run_process(
         None
     };
 
-    let mut command = Command::new(&request.program);
+    let mut command = tool_command(&request.program);
     command
         .args(&request.args)
         .envs(&request.env)
@@ -278,7 +289,7 @@ pub async fn run_capture(
     timeout: Duration,
 ) -> Result<std::process::Output> {
     let program = program.as_ref();
-    let mut command = Command::new(program);
+    let mut command = tool_command(program);
     command.args(args).stdin(Stdio::null()).kill_on_drop(true);
     let child = command.output();
     match tokio::time::timeout(timeout, child).await {

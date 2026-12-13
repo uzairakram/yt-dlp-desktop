@@ -57,6 +57,9 @@ pub fn run() {
             })?;
             let resource_dir = app.path().resource_dir().ok();
             let deps = DependencyManager::new(resource_dir);
+            if let Err(err) = deps.seed_bundled_ytdlp() {
+                tracing::warn!("could not seed the bundled yt-dlp: {err}");
+            }
             let settings = core.settings_snapshot();
             let resolved = deps.resolve(&settings);
             core.update_tools(

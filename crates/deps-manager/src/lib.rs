@@ -12,6 +12,10 @@ use fetchly_core::options::{AppSettings, EngineMode};
 use fetchly_core::paths;
 use fetchly_core::process::run_capture;
 
+/// The official standalone binary unpacks its bundled runtime on each cold
+/// start, which can be slow on some Macs and security agents.
+const YTDLP_PROBE_TIMEOUT_SECS: u64 = 60;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ToolSource {
@@ -84,6 +88,76 @@ impl DependencyManager {
         paths::bin_dir().join(name)
     }
 
+    /// Path of a directly executable copy shipped inside the application
+    /// bundle. Packaging uses the compressed archive below; this also supports
+    /// unbundled development layouts.
+    pub fn bundled_ytdlp_path(&self) -> Option<PathBuf> {
+        let resource_dir = self.resource_dir.as_ref()?;
+        [
+            resource_dir.join("bin").join(binary_name("yt-dlp")),
+            resource_dir.join(binary_name("yt-dlp")),
+        ]
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+    }
+
+    /// Path of the compressed yt-dlp payload shipped with the app. Keeping it
+    /// compressed avoids an unsigned executable inside the macOS app bundle.
+    pub fn bundled_ytdlp_archive(&self) -> Option<PathBuf> {
+        let archive = self.resource_dir.as_ref()?.join("bin").join("yt-dlp.gz");
+        archive.is_file().then_some(archive)
+    }
+
+    /// Install the bundled yt-dlp into the writable per-user bin directory so
+    /// it can be executed and updated from a stable location. A newer bundled
+    /// copy replaces an older managed one (for example after an app upgrade),
+    /// while a copy updated by the user is preserved.
+    pub fn seed_bundled_ytdlp(&self) -> Result<Option<PathBuf>> {
+        let raw = self.bundled_ytdlp_path();
+        let archive = self.bundled_ytdlp_archive();
+        let Some(source) = raw.as_ref().or(archive.as_ref()) else {
+            return Ok(None);
+        };
+        let target = self.managed_ytdlp_path();
+        if !needs_seed(source, &target) {
+            return Ok(Some(target));
+        }
+        paths::ensure_private_dir(&paths::bin_dir())?;
+        if let Some(raw) = raw {
+            install_binary(&raw, &target)?;
+        } else if let Some(archive) = archive {
+            install_archive(&archive, &target)?;
+        }
+        tracing::info!(path = %target.display(), "seeded bundled yt-dlp");
+        Ok(Some(target))
+    }
+
+    /// Best-effort resource directory for front ends that do not have a Tauri
+    /// `AppHandle` (notably the CLI).
+    pub fn discover_resource_dir() -> Option<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("resources"));
+                candidates.push(dir.join("..").join("Resources"));
+                candidates.push(dir.to_path_buf());
+            }
+        }
+        candidates.push(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("app")
+                .join("src-tauri")
+                .join("resources"),
+        );
+        candidates.into_iter().find(|dir| {
+            dir.join("bin").join(binary_name("yt-dlp")).is_file()
+                || dir.join("bin").join("yt-dlp.gz").is_file()
+                || dir.join(binary_name("yt-dlp")).is_file()
+        })
+    }
+
     pub fn resolve(&self, settings: &AppSettings) -> ResolvedTools {
         let (ytdlp, ytdlp_source) = self.resolve_ytdlp(settings);
         let (ffmpeg, ffmpeg_source) = self.resolve_ffmpeg(settings, "ffmpeg");
@@ -107,16 +181,13 @@ impl DependencyManager {
             }
         }
         let managed = self.managed_ytdlp_path();
-        let bundled = self
-            .resource_dir
-            .as_ref()
-            .map(|dir| dir.join(binary_name("yt-dlp")));
+        let bundled = self.bundled_ytdlp_path();
         match settings.engine_mode {
             EngineMode::Bundled => {
                 if managed.is_file() {
                     return (Some(managed), Some(ToolSource::Managed));
                 }
-                if let Some(path) = bundled.filter(|p| p.is_file()) {
+                if let Some(path) = bundled {
                     return (Some(path), Some(ToolSource::Bundled));
                 }
                 if let Some(path) = which("yt-dlp") {
@@ -130,7 +201,7 @@ impl DependencyManager {
                 if managed.is_file() {
                     return (Some(managed), Some(ToolSource::Managed));
                 }
-                if let Some(path) = bundled.filter(|p| p.is_file()) {
+                if let Some(path) = bundled {
                     return (Some(path), Some(ToolSource::Bundled));
                 }
             }
@@ -200,7 +271,8 @@ impl DependencyManager {
         let ytdlp_future = async {
             match resolved.ytdlp.as_ref() {
                 Some(path) => {
-                    let version = tool_version(path, &["--version"], 20).await;
+                    let version =
+                        tool_version(path, &["--version"], YTDLP_PROBE_TIMEOUT_SECS).await;
                     ToolReport {
                         name: "yt-dlp".into(),
                         path: Some(path.display().to_string()),
@@ -216,8 +288,13 @@ impl DependencyManager {
                     version: None,
                     source: None,
                     available: false,
-                    note: "Not found. Install it from Settings or choose a system installation."
-                        .into(),
+                    note: if self.bundled_ytdlp_archive().is_some() {
+                        "The bundled yt-dlp could not be unpacked; check that the app data directory is writable."
+                            .into()
+                    } else {
+                        "Not found. The app ships with yt-dlp; reinstall Fetchly or choose a system installation."
+                            .into()
+                    },
                 },
             }
         };
@@ -415,7 +492,8 @@ impl DependencyManager {
         let Some(binary) = resolved.ytdlp else {
             return Ok(None);
         };
-        let Some(installed) = tool_version(&binary, &["--version"], 20).await else {
+        let Some(installed) = tool_version(&binary, &["--version"], YTDLP_PROBE_TIMEOUT_SECS).await
+        else {
             return Ok(None);
         };
         let channel = if settings.update_channel.trim().is_empty() {
@@ -450,6 +528,83 @@ impl DependencyManager {
             })
         }
     }
+}
+
+fn needs_seed(source: &Path, target: &Path) -> bool {
+    if !target.is_file() {
+        return true;
+    }
+    match (modified_at(source), modified_at(target)) {
+        (Some(source), Some(target)) => source > target,
+        _ => false,
+    }
+}
+
+fn modified_at(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+}
+
+/// Atomically install a copy of `source`, making the result executable.
+fn install_binary(source: &Path, target: &Path) -> Result<()> {
+    install_target(target, |file| {
+        let mut source = std::fs::File::open(source)
+            .with_context(|| format!("could not open bundled binary at {}", source.display()))?;
+        std::io::copy(&mut source, file)?;
+        Ok(())
+    })
+}
+
+/// Atomically decompress `archive` into `target`, making the result executable.
+fn install_archive(archive: &Path, target: &Path) -> Result<()> {
+    install_target(target, |file| {
+        let source = std::fs::File::open(archive)
+            .with_context(|| format!("could not open bundled archive at {}", archive.display()))?;
+        let mut decoder = flate2::read::GzDecoder::new(std::io::BufReader::new(source));
+        std::io::copy(&mut decoder, file)?;
+        Ok(())
+    })
+}
+
+fn install_target(
+    target: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> Result<()>,
+) -> Result<()> {
+    use std::io::Write;
+
+    let temporary = target.with_extension(format!("seed-{}", std::process::id()));
+    let result = (|| -> Result<()> {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut file = std::fs::File::create(&temporary).with_context(|| {
+            format!(
+                "could not create temporary binary at {}",
+                temporary.display()
+            )
+        })?;
+        write(&mut file)?;
+        file.flush()?;
+        drop(file);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755))?;
+        }
+        #[cfg(windows)]
+        if target.is_file() {
+            // Windows refuses to replace a file that is currently executing.
+            std::fs::remove_file(target)?;
+        }
+        std::fs::rename(&temporary, target)
+            .with_context(|| format!("could not install bundled binary at {}", target.display()))?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 async fn tool_report(
@@ -589,9 +744,10 @@ fn binary_name(name: &str) -> String {
     }
 }
 
-/// Minimal PATH lookup, avoiding an extra dependency.
+/// PATH lookup that also covers common tool locations missing from
+/// desktop-launched applications.
 pub fn which(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
+    let path = paths::augmented_path()?;
     #[allow(unused_mut)]
     let mut names = vec![binary_name(name)];
     #[cfg(windows)]
@@ -648,6 +804,23 @@ mod tests {
     }
 
     #[test]
+    fn augmented_path_keeps_existing_entries() {
+        let augmented = paths::augmented_path().expect("augmented PATH");
+        let entries: Vec<PathBuf> = std::env::split_paths(&augmented).collect();
+        let original: Vec<PathBuf> = std::env::var_os("PATH")
+            .map(|value| std::env::split_paths(&value).collect())
+            .unwrap_or_default();
+        assert!(!entries.is_empty());
+        for entry in original {
+            assert!(
+                entries.contains(&entry),
+                "lost PATH entry {}",
+                entry.display()
+            );
+        }
+    }
+
+    #[test]
     fn resolves_system_tools() {
         let manager = DependencyManager::new(None);
         let settings = AppSettings::default();
@@ -655,6 +828,71 @@ mod tests {
         // yt-dlp and ffmpeg are present on the development machine.
         assert!(resolved.ytdlp.is_some());
         assert!(resolved.ffmpeg.is_some());
+    }
+
+    #[test]
+    fn finds_bundled_binary_in_bin_subdirectory() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("resources");
+        let binary = resources.join("bin").join(binary_name("yt-dlp"));
+        std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
+        std::fs::write(&binary, b"binary").unwrap();
+
+        let manager = DependencyManager::new(Some(resources));
+        assert_eq!(manager.bundled_ytdlp_path(), Some(binary));
+    }
+
+    #[test]
+    fn extracts_compressed_bundled_binary() {
+        let dir = tempfile::tempdir().unwrap();
+        let resources = dir.path().join("resources");
+        let archive = resources.join("bin").join("yt-dlp.gz");
+        std::fs::create_dir_all(archive.parent().unwrap()).unwrap();
+
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, b"#!/bin/sh\necho 2026.12.12\n").unwrap();
+        std::fs::write(&archive, encoder.finish().unwrap()).unwrap();
+
+        let manager = DependencyManager::new(Some(resources));
+        assert_eq!(manager.bundled_ytdlp_archive(), Some(archive.clone()));
+        assert_eq!(manager.bundled_ytdlp_path(), None);
+
+        let target = dir.path().join("managed").join(binary_name("yt-dlp"));
+        install_archive(&archive, &target).unwrap();
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"#!/bin/sh\necho 2026.12.12\n"
+        );
+    }
+
+    #[test]
+    fn seeds_bundled_binary_once_and_preserves_newer_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source").join(binary_name("yt-dlp"));
+        let target = dir.path().join("managed").join(binary_name("yt-dlp"));
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"bundled").unwrap();
+
+        assert!(needs_seed(&source, &target));
+        install_binary(&source, &target).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"bundled");
+        assert!(!needs_seed(&source, &target));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&target).unwrap().permissions().mode();
+            assert_ne!(mode & 0o111, 0, "seeded binary must be executable");
+        }
+
+        // A managed copy updated later than the bundled one is left alone.
+        assert!(!needs_seed(&source, &target));
+
+        // A newer bundled copy (for example after an app upgrade) wins.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&source, b"newer bundled").unwrap();
+        assert!(needs_seed(&source, &target));
     }
 
     #[test]
