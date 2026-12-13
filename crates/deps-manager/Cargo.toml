@@ -1,0 +1,20 @@
+[package]
+name = "fetchly-deps"
+description = "Locate, verify and update yt-dlp, ffmpeg and JavaScript runtimes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+fetchly-core.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

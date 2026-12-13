@@ -1,0 +1,8 @@
+/target
+**/*.rs.bk
+node_modules
+app/dist
+app/src-tauri/target
+.DS_Store
+*.log
+.env

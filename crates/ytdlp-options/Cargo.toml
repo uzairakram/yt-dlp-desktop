@@ -1,0 +1,9 @@
+[package]
+name = "fetchly-ytdlp-options"
+description = "Schema and coverage tooling for yt-dlp command-line options"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
